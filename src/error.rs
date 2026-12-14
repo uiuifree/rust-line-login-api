@@ -50,7 +50,7 @@ pub struct LineApiError {
     pub http_response_body: Option<String>,
 }
 
-/// https://developers.line.biz/ja/reference/messaging-api/#error-responses
+/// <https://developers.line.biz/ja/reference/messaging-api/#error-responses>
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct LineApiErrorResponse {
     pub error: String,
