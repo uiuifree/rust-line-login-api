@@ -19,4 +19,5 @@ reqwest = { version = "0.13", features = ["form"] }
 
 [dev-dependencies]
 tokio = { version = "~1", features = ["full"] }
-dotenv= "0.15.0"
+# LINE の API をローカルのモックサーバに差し替えてテストするため
+wiremock = "0.6"

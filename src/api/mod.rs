@@ -17,17 +17,12 @@ impl LineLoginClient {
             code_verifier: None,
         };
 
-        self.http_post("https://api.line.me/oauth2/v2.1/token", req, "")
-            .await
+        self.http_post("/oauth2/v2.1/token", req, "").await
     }
 
     pub async fn token_verify(&self, token: &str) -> LineApiResponse<LineLoginTokenVerifyResponse> {
         self.http_get(
-            format!(
-                "https://api.line.me/oauth2/v2.1/verify?access_token={}",
-                token
-            )
-            .as_str(),
+            &format!("/oauth2/v2.1/verify?access_token={}", token),
             &json!({}),
             "",
         )
@@ -44,8 +39,7 @@ impl LineLoginClient {
             client_secret: self.client_secret(),
         };
 
-        self.http_post("https://api.line.me/oauth2/v2.1/token", json!(req), "")
-            .await
+        self.http_post("/oauth2/v2.1/token", json!(req), "").await
     }
     pub async fn revoke_access_token(&self, access_token: &str) -> LineApiResponse<()> {
         let req = LineLoginRevokeAccessTokenRequest {
@@ -53,9 +47,8 @@ impl LineLoginClient {
             client_id: self.client_id(),
             client_secret: self.client_secret(),
         };
-        let res: LineApiResponse<LineLoginEmptyResponse> = self
-            .http_post("https://api.line.me/oauth2/v2.1/revoke", json!(req), "")
-            .await;
+        let res: LineApiResponse<LineLoginEmptyResponse> =
+            self.http_post("/oauth2/v2.1/revoke", json!(req), "").await;
 
         match res {
             Ok(_) => Ok(()),
@@ -81,31 +74,21 @@ impl LineLoginClient {
             nonce,
             user_id,
         };
-        self.http_post("https://api.line.me/oauth2/v2.1/verify", req, "")
-            .await
+        self.http_post("/oauth2/v2.1/verify", req, "").await
     }
     pub async fn user_info(
         &self,
         access_token: &str,
     ) -> LineApiResponse<LineLoginUserInfoResponse> {
-        self.http_get(
-            "https://api.line.me/oauth2/v2.1/userinfo",
-            &json!({}),
-            access_token,
-        )
-        .await
-    }
-    pub async fn profile(&self, access_token: &str) -> LineApiResponse<LineLoginProfileResponse> {
-        self.http_get("https://api.line.me/v2/profile", &json!({}), access_token)
+        self.http_get("/oauth2/v2.1/userinfo", &json!({}), access_token)
             .await
     }
+    pub async fn profile(&self, access_token: &str) -> LineApiResponse<LineLoginProfileResponse> {
+        self.http_get("/v2/profile", &json!({}), access_token).await
+    }
     pub async fn friend_ship(&self, access_token: &str) -> LineApiResponse<LineLoginFriendShip> {
-        self.http_get(
-            "https://api.line.me/friendship/v1/status",
-            &json!({}),
-            access_token,
-        )
-        .await
+        self.http_get("/friendship/v1/status", &json!({}), access_token)
+            .await
     }
 }
 
