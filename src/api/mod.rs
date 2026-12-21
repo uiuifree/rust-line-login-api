@@ -21,12 +21,8 @@ impl LineLoginClient {
     }
 
     pub async fn token_verify(&self, token: &str) -> LineApiResponse<LineLoginTokenVerifyResponse> {
-        self.http_get(
-            &format!("/oauth2/v2.1/verify?access_token={}", token),
-            &json!({}),
-            "",
-        )
-        .await
+        self.http_get("/oauth2/v2.1/verify", &[("access_token", token)], "")
+            .await
     }
     pub async fn update_access_token(
         &self,
@@ -80,14 +76,14 @@ impl LineLoginClient {
         &self,
         access_token: &str,
     ) -> LineApiResponse<LineLoginUserInfoResponse> {
-        self.http_get("/oauth2/v2.1/userinfo", &json!({}), access_token)
+        self.http_get("/oauth2/v2.1/userinfo", &[], access_token)
             .await
     }
     pub async fn profile(&self, access_token: &str) -> LineApiResponse<LineLoginProfileResponse> {
-        self.http_get("/v2/profile", &json!({}), access_token).await
+        self.http_get("/v2/profile", &[], access_token).await
     }
     pub async fn friend_ship(&self, access_token: &str) -> LineApiResponse<LineLoginFriendShip> {
-        self.http_get("/friendship/v1/status", &json!({}), access_token)
+        self.http_get("/friendship/v1/status", &[], access_token)
             .await
     }
 }

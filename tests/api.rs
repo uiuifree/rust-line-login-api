@@ -2,7 +2,9 @@ use line_login_api::{LineLoginClient, LineLoginError};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use wiremock::matchers::{body_string_contains, header, method, path, query_param};
+use wiremock::matchers::{
+    body_string_contains, header, method, path, query_param, query_param_is_missing,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn client(server: &MockServer) -> LineLoginClient {
@@ -101,6 +103,27 @@ async fn token_verify_sends_access_token_as_query() {
 }
 
 #[tokio::test]
+async fn token_verify_encodes_access_token() {
+    let token = "a+b/c=&client_id=x#y z%20";
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/oauth2/v2.1/verify"))
+        .and(query_param("access_token", token))
+        .and(query_param_is_missing("client_id"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "scope": "profile",
+            "client_id": "client-id",
+            "expires_in": 100
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let res = client(&server).token_verify(token).await.unwrap();
+    assert_eq!(res.client_id, "client-id");
+}
+
+#[tokio::test]
 async fn update_access_token_posts_refresh_token() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -179,6 +202,24 @@ async fn revoke_access_token_returns_api_error() {
     let api_error = err.api_error().unwrap();
     assert_eq!(api_error.error, "invalid_request");
     assert_eq!(api_error.error_description, "invalid code");
+}
+
+#[tokio::test]
+async fn revoke_access_token_error_status_with_unknown_body_is_http_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/v2.1/revoke"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"message": "x"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client(&server)
+        .revoke_access_token("access")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LineLoginError::HttpError(_)), "{err:?}");
+    assert_eq!(err.status(), 400);
 }
 
 #[tokio::test]
@@ -298,6 +339,9 @@ async fn profile_sends_bearer_token() {
         Some("https://example.com/p.png")
     );
     assert_eq!(res.status_message.as_deref(), Some("hello"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.query(), None);
 }
 
 #[tokio::test]
@@ -374,12 +418,33 @@ async fn success_status_with_error_body_is_api_error() {
 }
 
 #[tokio::test]
-async fn error_status_with_unknown_body_is_system_error() {
+async fn error_status_with_unknown_body_is_http_error() {
     let server = MockServer::start().await;
     mock_get(
         &server,
         "/v2/profile",
         ResponseTemplate::new(500).set_body_json(json!({"message": "x"})),
+    )
+    .await;
+
+    let err = client(&server).profile("access").await.unwrap_err();
+    let LineLoginError::HttpError(e) = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(e.status, 500);
+    assert_eq!(
+        e.http_response_body.as_deref(),
+        Some(json!({"message": "x"}).to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn success_status_with_unknown_body_is_system_error() {
+    let server = MockServer::start().await;
+    mock_get(
+        &server,
+        "/v2/profile",
+        ResponseTemplate::new(200).set_body_json(json!({"message": "x"})),
     )
     .await;
 
@@ -390,8 +455,7 @@ async fn error_status_with_unknown_body_is_system_error() {
 }
 
 #[tokio::test]
-async fn error_status_with_body_matching_response_is_ok() {
-    // 400 以上でもエラーの形でなければ、応答の型として読めればそのまま返す
+async fn error_status_with_body_matching_response_is_http_error() {
     let server = MockServer::start().await;
     mock_get(
         &server,
@@ -400,8 +464,9 @@ async fn error_status_with_body_matching_response_is_ok() {
     )
     .await;
 
-    let res = client(&server).friend_ship("access").await.unwrap();
-    assert!(!res.friend_flag);
+    let err = client(&server).friend_ship("access").await.unwrap_err();
+    assert!(matches!(err, LineLoginError::HttpError(_)), "{err:?}");
+    assert_eq!(err.status(), 500);
 }
 
 #[tokio::test]

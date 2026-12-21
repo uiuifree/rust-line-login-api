@@ -3,9 +3,9 @@ mod error;
 
 pub use api::*;
 pub use error::*;
-use reqwest::{Body, Method, RequestBuilder, Url};
+use reqwest::{Method, RequestBuilder, Url};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// LINE Login API の既定の接続先。
 const DEFAULT_BASE_URL: &str = "https://api.line.me";
@@ -101,15 +101,16 @@ impl LineLoginClient {
         R: for<'de> serde::Deserialize<'de>,
     {
         if 400 <= status {
-            if let Ok(res) = serde_json::from_value(value.clone()) {
-                return Err(LineApiError {
+            return Err(match serde_json::from_value(value) {
+                Ok(error) => LineApiError {
                     status,
-                    error: res,
+                    error,
                     warnings: None,
                     http_response_body: Some(http_response_body),
                 }
-                .into());
-            }
+                .into(),
+                Err(_) => LineHttpError::new(status, http_response_body).into(),
+            });
         }
 
         match serde_json::from_value(value.clone()) {
@@ -128,18 +129,17 @@ impl LineLoginClient {
             }
         }
     }
-    pub(crate) async fn http_get<P, R>(
+    pub(crate) async fn http_get<R>(
         &self,
         path: &str,
-        value: &P,
+        query: &[(&str, &str)],
         access_token: &str,
     ) -> LineApiResponse<R>
     where
-        P: serde::Serialize,
         R: for<'de> serde::Deserialize<'de>,
     {
         let build = builder2(&self.url(path)?, Method::GET, access_token);
-        let request = build.body(Body::from(json!(value).to_string()));
+        let request = build.query(query).body("{}");
         LineLoginClient::http_response_reqwest(request.send().await).await
     }
 
