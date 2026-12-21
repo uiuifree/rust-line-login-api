@@ -2,6 +2,8 @@
 version: 2
 updates:
   - package-ecosystem: cargo
+    cooldown:
+      default-days: 3
     directory: /
     schedule:
       interval: weekly
@@ -12,3 +14,16 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    cooldown:
+      default-days: 3
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Tokyo
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
