@@ -38,10 +38,13 @@ async fn test_example() {
     };
     println!("{:?}", res);
     let access_token = res.access_token;
-    let Ok(res) = client.id_token_verify(id_token.as_str(), None, None).await else {
-        return assert!(false, "update_access_token error");
-    };
-    println!("{:?}", res);
+    // id_token is returned only when the scope includes `openid`
+    if let Some(id_token) = id_token {
+        let Ok(res) = client.id_token_verify(&id_token, None, None).await else {
+            return assert!(false, "id_token_verify error");
+        };
+        println!("{:?}", res);
+    }
     let Ok(res) = client.user_info(&access_token).await else {
         return assert!(false, "user_info error");
     };

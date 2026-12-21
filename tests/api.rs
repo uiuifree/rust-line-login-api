@@ -78,13 +78,33 @@ async fn create_token_posts_form_and_parses_response() {
         .unwrap();
     assert_eq!(res.access_token, "access");
     assert_eq!(res.expires_in, 2592000);
-    assert_eq!(res.id_token, "id");
+    assert_eq!(res.id_token.as_deref(), Some("id"));
     assert_eq!(res.refresh_token, "refresh");
     assert_eq!(res.scope, "profile openid");
     assert_eq!(res.token_type, "Bearer");
 
     let requests = server.received_requests().await.unwrap();
     assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn create_token_without_openid_scope_has_no_id_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/v2.1/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "access",
+            "expires_in": 2592000,
+            "refresh_token": "refresh",
+            "scope": "profile",
+            "token_type": "Bearer"
+        })))
+        .mount(&server)
+        .await;
+
+    let res = client(&server).create_token("code", "uri").await.unwrap();
+    assert_eq!(res.access_token, "access");
+    assert_eq!(res.id_token, None);
 }
 
 #[tokio::test]

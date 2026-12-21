@@ -105,7 +105,9 @@ pub struct LineLoginCreateTokenRequest {
 pub struct LineLoginCreateTokenResponse {
     pub access_token: String,
     pub expires_in: u64,
-    pub id_token: String,
+    /// スコープに `openid` を含めたときだけ返る
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
     pub refresh_token: String,
     pub scope: String,
     pub token_type: String,
