@@ -1,4 +1,6 @@
-use line_login_api::{LineLoginClient, LineLoginError};
+use line_login_api::{
+    LineApiError, LineHttpError, LineLoginClient, LineLoginError, LineSystemError,
+};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -21,6 +23,28 @@ async fn mock_get(server: &MockServer, url_path: &str, response: ResponseTemplat
         .respond_with(response)
         .mount(server)
         .await;
+}
+
+/// Content-Length より短い本文で切断するサーバにつなぐ
+async fn truncated_response_client(
+    status: &'static str,
+) -> (LineLoginClient, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = socket.read(&mut buf).await.unwrap();
+        socket
+            .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 100\r\n\r\n{{").as_bytes())
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+        // 未読のまま閉じると応答が届く前に接続が切れうるので、相手が閉じるまで読む
+        let _ = socket.read_to_end(&mut Vec::new()).await;
+    });
+    let client = LineLoginClient::new("id", "secret").with_base_url(format!("http://{addr}"));
+    (client, server)
 }
 
 #[tokio::test]
@@ -182,6 +206,51 @@ async fn revoke_access_token_accepts_json_200() {
         .await;
 
     client(&server).revoke_access_token("access").await.unwrap();
+}
+
+#[tokio::test]
+async fn revoke_access_token_rejects_error_body_with_200() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/v2.1/revoke"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(error_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client(&server)
+        .revoke_access_token("access")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), 200);
+    assert_eq!(err.api_error().unwrap().error, "invalid_request");
+}
+
+#[tokio::test]
+async fn error_body_without_description_is_api_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/v2.1/revoke"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"error": "server_error"})))
+        .mount(&server)
+        .await;
+
+    let err = client(&server)
+        .revoke_access_token("access")
+        .await
+        .unwrap_err();
+    let api_error = err.api_error().unwrap();
+    assert_eq!(api_error.error, "server_error");
+    assert_eq!(api_error.error_description, "");
+}
+
+#[tokio::test]
+async fn revoke_access_token_rejects_truncated_200() {
+    let (client, server) = truncated_response_client("200 OK").await;
+    let err = client.revoke_access_token("access").await.unwrap_err();
+    assert!(matches!(err, LineLoginError::HttpError(_)), "{err:?}");
+    assert_eq!(err.status(), 200);
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -487,12 +556,61 @@ async fn invalid_json_is_system_error() {
 }
 
 #[tokio::test]
-async fn empty_body_with_error_status_is_system_error() {
-    let server = MockServer::start().await;
-    mock_get(&server, "/v2/profile", ResponseTemplate::new(500)).await;
+async fn unreadable_body_with_error_status_is_http_error() {
+    for (body, expected) in [
+        (&b""[..], ""),
+        (b"<html>Bad Gateway</html>", "<html>Bad Gateway</html>"),
+        (b"\xff", "\u{fffd}"),
+    ] {
+        let server = MockServer::start().await;
+        mock_get(
+            &server,
+            "/v2/profile",
+            ResponseTemplate::new(502).set_body_bytes(body),
+        )
+        .await;
 
-    let err = client(&server).profile("access").await.unwrap_err();
-    assert!(matches!(err, LineLoginError::SystemError(_)), "{err:?}");
+        let err = client(&server).profile("access").await.unwrap_err();
+        let LineLoginError::HttpError(e) = &err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(e.status, 502);
+        assert_eq!(e.http_response_body.as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn redirect_status_is_http_error() {
+    let server = MockServer::start().await;
+    mock_get(
+        &server,
+        "/friendship/v1/status",
+        ResponseTemplate::new(302).set_body_json(json!({"friendFlag": true})),
+    )
+    .await;
+
+    let err = client(&server).friend_ship("access").await.unwrap_err();
+    assert!(matches!(err, LineLoginError::HttpError(_)), "{err:?}");
+    assert_eq!(err.status(), 302);
+}
+
+#[tokio::test]
+async fn redirect_is_not_followed() {
+    let server = MockServer::start().await;
+    mock_get(
+        &server,
+        "/friendship/v1/status",
+        ResponseTemplate::new(302).insert_header("location", "/moved"),
+    )
+    .await;
+    Mock::given(path("/moved"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"friendFlag": true})))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client(&server).friend_ship("access").await.unwrap_err();
+    assert_eq!(err.status(), 302);
 }
 
 #[tokio::test]
@@ -512,16 +630,21 @@ async fn empty_body_with_200_is_http_error() {
 
 #[tokio::test]
 async fn non_utf8_body_is_system_error() {
-    let server = MockServer::start().await;
-    mock_get(
-        &server,
-        "/v2/profile",
-        ResponseTemplate::new(200).set_body_bytes(vec![0xff, 0xfe]),
-    )
-    .await;
+    for body in [
+        &b"\xff\xfe"[..],
+        b"{\"userId\":\"U1\",\"displayName\":\"n\",\"unknown\":\"\xff\"}",
+    ] {
+        let server = MockServer::start().await;
+        mock_get(
+            &server,
+            "/v2/profile",
+            ResponseTemplate::new(200).set_body_bytes(body),
+        )
+        .await;
 
-    let err = client(&server).profile("access").await.unwrap_err();
-    assert!(matches!(err, LineLoginError::SystemError(_)), "{err:?}");
+        let err = client(&server).profile("access").await.unwrap_err();
+        assert!(matches!(err, LineLoginError::SystemError(_)), "{err:?}");
+    }
 }
 
 #[tokio::test]
@@ -535,25 +658,12 @@ async fn connection_failure_is_system_error() {
     let err = client.profile("access").await.unwrap_err();
     assert!(matches!(err, LineLoginError::SystemError(_)), "{err:?}");
     assert_eq!(err.status(), 0);
+    assert!(!err.to_string().contains(&addr.to_string()), "{err}");
 }
 
 #[tokio::test]
 async fn truncated_body_is_http_error() {
-    // Content-Length より短い本文で切断し、本文の読み取りを失敗させる
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0u8; 4096];
-        let _ = socket.read(&mut buf).await.unwrap();
-        socket
-            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 100\r\n\r\n{")
-            .await
-            .unwrap();
-        socket.shutdown().await.unwrap();
-    });
-
-    let client = LineLoginClient::new("id", "secret").with_base_url(format!("http://{addr}"));
+    let (client, server) = truncated_response_client("502 Bad Gateway").await;
     let err = client.profile("access").await.unwrap_err();
     let LineLoginError::HttpError(e) = &err else {
         panic!("{err:?}");
@@ -602,4 +712,33 @@ async fn invalid_base_url_is_system_error() {
         let err = client.profile("token").await.unwrap_err();
         assert!(matches!(err, LineLoginError::SystemError(_)), "{err:?}");
     }
+}
+
+#[test]
+fn errors_convert_to_boxed_error_with_message() {
+    fn boxed(err: impl Into<LineLoginError>) -> Box<dyn std::error::Error + Send + Sync> {
+        fn fail(err: LineLoginError) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            Err(err)?
+        }
+        fail(err.into()).unwrap_err()
+    }
+
+    let api = LineApiError {
+        status: 400,
+        error: serde_json::from_value(error_body()).unwrap(),
+        warnings: None,
+        http_response_body: None,
+    };
+    assert_eq!(
+        boxed(api).to_string(),
+        "LINE API error (status 400): invalid_request: invalid code"
+    );
+    assert_eq!(
+        boxed(LineHttpError::new(502, "body".to_string())).to_string(),
+        "unexpected HTTP response (status 502)"
+    );
+    assert_eq!(
+        boxed(LineSystemError::new("timeout".to_string())).to_string(),
+        "timeout"
+    );
 }

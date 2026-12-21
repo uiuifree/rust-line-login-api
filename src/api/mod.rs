@@ -1,4 +1,4 @@
-use crate::{LineApiResponse, LineLoginClient};
+use crate::{LineApiResponse, LineLoginClient, LineLoginError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -47,14 +47,13 @@ impl LineLoginClient {
             self.http_post("/oauth2/v2.1/revoke", json!(req), "").await;
 
         match res {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if e.status() == 200 {
-                    Ok(())
-                } else {
-                    Err(e)
-                }
+            // 成功時は本文が空で返る
+            Err(LineLoginError::HttpError(e))
+                if e.status == 200 && e.http_response_body.as_deref() == Some("") =>
+            {
+                Ok(())
             }
+            res => res.map(|_| ()),
         }
     }
     pub async fn id_token_verify(

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone)]
 pub enum LineLoginError {
@@ -23,6 +24,18 @@ impl LineLoginError {
         }
     }
 }
+
+impl fmt::Display for LineLoginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LineLoginError::ApiError(e) => e.fmt(f),
+            LineLoginError::HttpError(e) => e.fmt(f),
+            LineLoginError::SystemError(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LineLoginError {}
 
 impl From<LineApiError> for LineLoginError {
     fn from(value: LineApiError) -> Self {
@@ -54,6 +67,7 @@ pub struct LineApiError {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct LineApiErrorResponse {
     pub error: String,
+    #[serde(default)]
     pub error_description: String,
 }
 
@@ -84,3 +98,31 @@ impl LineSystemError {
         }
     }
 }
+
+impl fmt::Display for LineApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LINE API error (status {}): {}: {}",
+            self.status, self.error.error, self.error.error_description
+        )
+    }
+}
+
+impl std::error::Error for LineApiError {}
+
+impl fmt::Display for LineHttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unexpected HTTP response (status {})", self.status)
+    }
+}
+
+impl std::error::Error for LineHttpError {}
+
+impl fmt::Display for LineSystemError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message.as_deref().unwrap_or("system error"))
+    }
+}
+
+impl std::error::Error for LineSystemError {}
