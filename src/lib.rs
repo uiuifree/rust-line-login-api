@@ -3,9 +3,8 @@ mod error;
 
 pub use api::*;
 pub use error::*;
-use reqwest::{Method, RequestBuilder, Url};
+use reqwest::{redirect::Policy, Method, RequestBuilder, Url};
 use serde::Serialize;
-use serde_json::Value;
 
 /// LINE Login API の既定の接続先。
 const DEFAULT_BASE_URL: &str = "https://api.line.me";
@@ -67,67 +66,32 @@ impl LineLoginClient {
     {
         let response = match response {
             Ok(v) => v,
-            Err(e) => return Err(LineSystemError::new(e.to_string()).into()),
+            Err(e) => return Err(LineSystemError::new(e.without_url().to_string()).into()),
         };
         let status = response.status();
         let body = match response.bytes().await {
-            Ok(v) => v.to_vec(),
-            Err(e) => {
-                return Err(LineHttpError::new(status.as_u16(), e.to_string()).into());
-            }
-        };
-        let http_response_body = match String::from_utf8(body) {
-            Ok(v) => v,
-            Err(e) => return Err(LineSystemError::new(e.to_string()).into()),
-        };
-        let value = match serde_json::from_str::<Value>(&http_response_body) {
             Ok(v) => v,
             Err(e) => {
-                if status == 200 && http_response_body.is_empty() {
-                    return Err(LineHttpError::new(status.as_u16(), "".to_string()).into());
-                }
-
-                return Err(LineSystemError::new(e.to_string()).into());
+                let message = e.without_url().to_string();
+                return Err(LineHttpError::new(status.as_u16(), message).into());
             }
         };
-        Self::http_response_text(status.as_u16(), http_response_body, value).await
-    }
-    async fn http_response_text<R>(
-        status: u16,
-        http_response_body: String,
-        value: Value,
-    ) -> LineApiResponse<R>
-    where
-        R: for<'de> serde::Deserialize<'de>,
-    {
-        if 400 <= status {
-            return Err(match serde_json::from_value(value) {
-                Ok(error) => LineApiError {
-                    status,
-                    error,
-                    warnings: None,
-                    http_response_body: Some(http_response_body),
-                }
-                .into(),
-                Err(_) => LineHttpError::new(status, http_response_body).into(),
-            });
-        }
+        let body_text = || String::from_utf8_lossy(&body).into_owned();
 
-        match serde_json::from_value(value.clone()) {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                if let Ok(res) = serde_json::from_value(value.clone()) {
-                    return Err(LineApiError {
-                        status,
-                        error: res,
-                        warnings: None,
-                        http_response_body: Some(http_response_body),
-                    }
-                    .into());
-                }
-                Err(LineSystemError::new(e.to_string()).into())
+        if let Ok(error) = serde_json::from_slice(&body) {
+            return Err(LineApiError {
+                status: status.as_u16(),
+                error,
+                warnings: None,
+                http_response_body: Some(body_text()),
             }
+            .into());
         }
+        if !status.is_success() || body.is_empty() {
+            return Err(LineHttpError::new(status.as_u16(), body_text()).into());
+        }
+        let body = std::str::from_utf8(&body).map_err(|e| LineSystemError::new(e.to_string()))?;
+        serde_json::from_str(body).map_err(|e| LineSystemError::new(e.to_string()).into())
     }
     pub(crate) async fn http_get<R>(
         &self,
@@ -162,7 +126,11 @@ impl LineLoginClient {
 }
 
 fn builder2(url: &str, method: Method, token: &str) -> RequestBuilder {
-    let mut res = reqwest::Client::new().request(method, url);
+    let client = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .expect("failed to build HTTP client");
+    let mut res = client.request(method, url);
     res = res.header("Content-Type", "application/x-www-form-urlencoded");
     if !token.is_empty() {
         res = res.header("Authorization", format!("Bearer {}", token));
