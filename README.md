@@ -3,7 +3,7 @@
 ## Install
 ```toml
 [dependencies]
-line-login-api = "0.1"
+line-login-api = "0.2"
  
  ```
 
